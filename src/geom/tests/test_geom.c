@@ -145,7 +145,34 @@ int test_geometry_cube(TstContext* suite, const TstCase* tstitem)
     AT(cube->colors[0].g == 20);
     AT(cube->colors[0].b == 30);
     AT(cube->colors[0].a == 255);
-    AC(cube->normals[0][0], 1.0, EPS);
+
+    // Each face is ordered +X, -X, +Y, -Y, +Z, -Z. Check both triangles independently.
+    for (uint32_t face = 0; face < DVZ_GEOM_CUBE_FACE_COUNT; face++)
+    {
+        const uint32_t axis = face / 2;
+        const double sign = face % 2 == 0 ? 1.0 : -1.0;
+        for (uint32_t corner = 0; corner < 4; corner++)
+        {
+            const uint32_t vertex = 4 * face + corner;
+            AC(cube->positions[vertex][axis], desc.center[axis] + sign * desc.size / 2, EPS);
+            for (uint32_t k = 0; k < 3; k++)
+                AC(cube->normals[vertex][k], k == axis ? sign : 0.0, EPS);
+        }
+
+        // Project onto the two cyclic axes to get the axial component of (b-a) x (c-a).
+        const uint32_t u = (axis + 1) % 3;
+        const uint32_t v = (axis + 2) % 3;
+        for (uint32_t i = 6 * face; i < 6 * face + 6; i += 3)
+        {
+            for (uint32_t j = 0; j < 3; j++)
+                AT(cube->indices[i + j] / 4 == face);
+            const double* a = cube->positions[cube->indices[i]];
+            const double* b = cube->positions[cube->indices[i + 1]];
+            const double* c = cube->positions[cube->indices[i + 2]];
+            const double cross = (b[u] - a[u]) * (c[v] - a[v]) - (b[v] - a[v]) * (c[u] - a[u]);
+            AC(cross, sign * desc.size * desc.size, EPS);
+        }
+    }
 
     dvz_geometry_destroy(cube);
 
@@ -317,6 +344,42 @@ int test_geometry_surface_grid_update(TstContext* suite, const TstCase* tstitem)
     AC(grid->positions[3][1], 23.0, EPS);
     AC(grid->positions[3][2], 36.0, EPS);
     const double normal_length = sqrt(136.0);
+    for (uint32_t i = 0; i < 4; i++)
+    {
+        AC(grid->normals[i][0], -6.0 / normal_length, EPS);
+        AC(grid->normals[i][1], -8.0 / normal_length, EPS);
+        AC(grid->normals[i][2], +6.0 / normal_length, EPS);
+    }
+
+    // Put the second triangle first and cyclically rotate its corners without changing winding.
+    const DvzIndex reordered[6] = {3, 2, 0, 0, 1, 3};
+    for (uint32_t i = 0; i < 6; i++)
+        grid->indices[i] = reordered[i];
+
+    // A reflected grid must retain its transformed basis and winding on height edits.
+    dmat4 reflect = _DMAT4_IDENTITY_INIT;
+    reflect[0][0] = -1.0;
+    reflect[2][2] = 2.0;
+    reflect[3][0] = 5.0;
+    AT(dvz_geometry_transform(grid, reflect) == 0);
+    AT(dvz_geometry_surface_grid_update_heights(grid, updated, 4) == 0);
+    AC(grid->positions[3][0], -7.0, EPS);
+    AC(grid->positions[3][1], 23.0, EPS);
+    AC(grid->positions[3][2], 72.0, EPS);
+    const double length = sqrt(436.0);
+    for (uint32_t i = 0; i < 4; i++)
+    {
+        AC(grid->normals[i][0], 12.0 / length, EPS);
+        AC(grid->normals[i][1], -16.0 / length, EPS);
+        AC(grid->normals[i][2], 6.0 / length, EPS);
+    }
+
+    // Undo the reflection and scale, then verify both triangles and the regenerated normals.
+    reflect[2][2] = 0.5;
+    AT(dvz_geometry_transform(grid, reflect) == 0);
+    AT(dvz_geometry_surface_grid_update_heights(grid, updated, 4) == 0);
+    for (uint32_t i = 0; i < 6; i++)
+        AT(grid->indices[i] == reordered[i]);
     for (uint32_t i = 0; i < 4; i++)
     {
         AC(grid->normals[i][0], -6.0 / normal_length, EPS);
@@ -739,6 +802,14 @@ int test_geometry_transform(TstContext* suite, const TstCase* tstitem)
         AC(plane->normals[i][1], 0.0, EPS);
         AC(plane->normals[i][2], 1.0, EPS);
     }
+
+    // Recomputed face normals must agree with the transformed normals after reflection.
+    dmat4 mirror = _DMAT4_IDENTITY_INIT;
+    mirror[0][0] = -1.0;
+    AT(dvz_geometry_transform(plane, mirror) == 0);
+    AT(dvz_geometry_compute_normals(plane) == 0);
+    for (uint32_t i = 0; i < plane->vertex_count; i++)
+        AC(plane->normals[i][2], 1.0, EPS);
 
     dvz_geometry_destroy(plane);
     return 0;

@@ -890,6 +890,16 @@ static DvzResult _geom_surface_grid_compute_normals(DvzGeometry* geometry)
 
     const uint32_t rows = geometry->grid_rows;
     const uint32_t cols = geometry->grid_cols;
+    // Signed area in grid coordinates preserves winding under triangle and cyclic corner edits.
+    bool reflected = false;
+    if (geometry->indices != NULL && geometry->index_count >= 3)
+    {
+        const DvzIndex* idx = geometry->indices;
+        const double x0 = (double)(idx[0] % cols), y0 = (double)(idx[0] / cols);
+        const double x1 = (double)(idx[1] % cols), y1 = (double)(idx[1] / cols);
+        const double x2 = (double)(idx[2] % cols), y2 = (double)(idx[2] / cols);
+        reflected = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0) < 0.0;
+    }
     for (uint32_t row = 0; row < rows; row++)
     {
         const uint32_t row0 = row > 0 ? row - 1 : row;
@@ -913,7 +923,10 @@ static DvzResult _geom_surface_grid_compute_normals(DvzGeometry* geometry)
                 p_row1[2] - p_row0[2],
             };
             dvec3* normal = &geometry->normals[row * cols + col];
-            _geom_dvec3_cross(col_tangent, row_tangent, *normal);
+            if (reflected)
+                _geom_dvec3_cross(row_tangent, col_tangent, *normal);
+            else
+                _geom_dvec3_cross(col_tangent, row_tangent, *normal);
             if (!_geom_dvec3_normalize(*normal))
             {
                 (*normal)[0] = 0.0;
@@ -1357,6 +1370,26 @@ DvzResult dvz_geometry_transform(DvzGeometry* geometry, dmat4 transform)
     if (geometry->normals != NULL && fabs(det) <= DVZ_EPSILON)
         return -1;
 
+    // Update the basis used to reconstruct positions on subsequent height changes.
+    if (geometry->type == DVZ_GEOMETRY_SURFACE_GRID)
+    {
+        dvz_dmat4_mulv3(transform, geometry->grid_origin, 1.0, geometry->grid_origin);
+        dvz_dmat4_mulv3(transform, geometry->grid_col_basis, 0.0, geometry->grid_col_basis);
+        dvz_dmat4_mulv3(transform, geometry->grid_row_basis, 0.0, geometry->grid_row_basis);
+        dvz_dmat4_mulv3(transform, geometry->grid_height_axis, 0.0, geometry->grid_height_axis);
+    }
+
+    // Reflections reverse winding while inverse-transpose normals remain outward.
+    if (det < 0 && geometry->indices != NULL)
+    {
+        for (uint32_t i = 0; i < geometry->index_count / 3; i++)
+        {
+            const DvzIndex tmp = geometry->indices[3 * i + 1];
+            geometry->indices[3 * i + 1] = geometry->indices[3 * i + 2];
+            geometry->indices[3 * i + 2] = tmp;
+        }
+    }
+
     const double inv_det = det != 0.0 ? 1.0 / det : 0.0;
     const double n00 = (a11 * a22 - a12 * a21) * inv_det;
     const double n01 = (a12 * a20 - a10 * a22) * inv_det;
@@ -1752,13 +1785,15 @@ DvzGeometry* dvz_geometry_cube(const DvzGeometryCubeDesc* desc)
             _geom_set_vertex(
                 geometry, base + j, faces[face][j], normals[face], uv[j], *vertex_color);
 
+        // Reverse the Y faces without changing their UV mapping or diagonal.
+        const bool reverse = normals[face][1] != 0;
         const uint32_t index_base = 6 * face;
         _geom_set_index(geometry, index_base + 0, base + 0);
-        _geom_set_index(geometry, index_base + 1, base + 1);
-        _geom_set_index(geometry, index_base + 2, base + 2);
+        _geom_set_index(geometry, index_base + 1, base + (reverse ? 2 : 1));
+        _geom_set_index(geometry, index_base + 2, base + (reverse ? 1 : 2));
         _geom_set_index(geometry, index_base + 3, base + 0);
-        _geom_set_index(geometry, index_base + 4, base + 2);
-        _geom_set_index(geometry, index_base + 5, base + 3);
+        _geom_set_index(geometry, index_base + 4, base + (reverse ? 3 : 2));
+        _geom_set_index(geometry, index_base + 5, base + (reverse ? 2 : 3));
     }
 
     return geometry;
